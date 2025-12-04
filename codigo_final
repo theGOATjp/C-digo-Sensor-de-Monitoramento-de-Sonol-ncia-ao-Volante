@@ -1,0 +1,221 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+
+int ledPin = 7;  // pino digital 7
+
+// -------- Sensores / Pinos --------
+const int sensorPulso = A0;  // Sensor de batimento cardíaco
+const int trigPin = 12;      // Ultrassônico
+const int echoPin = 11;
+const int buzzer = 8;  // pino do buzzer
+
+// Se o seu buzzer acende com HIGH, coloque true.
+// Se o seu buzzer acende com LOW (ativo-LOW), coloque false.
+#define BUZZER_ACTIVE_HIGH false
+
+int modo = 1;  // 1 = real (ECG), 2 = simulado (sono)
+int bpm = 0;
+
+// Variáveis para gráfico ECG
+int xPos = 0;
+int lastY = SCREEN_HEIGHT / 2;
+
+// Limites do sensor ECG (ajuste conforme seu sensor)
+const int ECG_MIN = 400;
+const int ECG_MAX = 700;
+
+// Limite de distância para alerta de sono (cm)
+const float SLEEP_THRESHOLD_CM = 30.0;
+
+// -------- Funções do buzzer (independente da polaridade) --------
+void ligarBuzzer() {
+  if (BUZZER_ACTIVE_HIGH) {
+    digitalWrite(buzzer, HIGH);
+  } else digitalWrite(buzzer, LOW);
+}
+
+void desligarBuzzer() {
+  if (BUZZER_ACTIVE_HIGH) digitalWrite(buzzer, LOW);
+  else digitalWrite(buzzer, HIGH);
+}
+
+// -------- Função para limpar display e reset gráfico --------
+void limparDisplay() {
+  display.clearDisplay();
+  xPos = 0;
+  lastY = SCREEN_HEIGHT / 2;
+}
+
+// -------- Setup --------
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(ledPin, OUTPUT);
+
+  pinMode(buzzer, OUTPUT);
+  desligarBuzzer();  // garante buzzer OFF no início
+
+  pinMode(trigPin, OUTPUT);
+  pinMode(echoPin, INPUT);
+
+  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+    Serial.println("Falha ao inicializar o display!");
+    for (;;)
+      ;
+  }
+
+  display.clearDisplay();
+  display.setTextSize(2);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0);
+  display.println("Monitor");
+  display.println("de Sono");
+  display.display();
+  delay(1500);
+
+  Serial.println("Digite 1 = modo real (ECG no OLED)");
+  Serial.println("Digite 2 = modo simulado (ECG + BPM + ultrassonico)");
+}
+
+// -------- Loop --------
+void loop() {
+  // leitura de comando serial para trocar de modo
+  if (Serial.available()) {
+    char comando = Serial.read();
+    if (comando == '1') {
+      modo = 1;
+      Serial.println("[MODO] ECG Real");
+      limparDisplay();
+      // garante buzzer desligado quando entrar no modo 1
+      desligarBuzzer();
+      display.display();
+      delay(150);
+    } else if (comando == '2') {
+      modo = 2;
+      Serial.println("[MODO] Simulado (sono) + ultrassonico");
+      limparDisplay();
+      // pro buzzer não estar ligado
+      desligarBuzzer();
+      display.display();
+      delay(150);
+    }
+  }
+
+  if (modo == 1) {
+    // modo 1: só mostra ECG, buzzer SEMPRE desligado
+    desligarBuzzer();  // redundante, mas garante estado
+    mostrarEcgReal();
+
+  } else if (modo == 2) {
+    // modo 2: BPM simulado + leitura do ultrassônico (apenas ultrassônico dispara buzzer)
+    BatimentoSimulado();
+    medirUltrassonico();
+  }
+}
+
+// -------- Funções --------
+
+// ECG real (apenas gráfico)
+void mostrarEcgReal() {
+  int valor = analogRead(sensorPulso);
+
+  // média móvel
+  static int media = 0;
+  media = (media * 3 + valor) / 4;
+
+  // tela
+  int y = map(media, ECG_MIN, ECG_MAX, SCREEN_HEIGHT - 1, 0);
+  y = constrain(y, 0, SCREEN_HEIGHT - 1);
+
+  // desenha linha conectando pontos
+  display.drawLine(xPos, lastY, xPos + 1, y, SSD1306_WHITE);
+  display.display();
+
+  lastY = y;
+  xPos++;
+  if (xPos >= SCREEN_WIDTH) {
+    limparDisplay();
+    display.display();
+  }
+  delay(20);
+}
+
+// ECG simulado + BPM
+void BatimentoSimulado() {
+  bpm = random(60, 81);
+  Serial.print("BPM Simulado: ");
+  Serial.println(bpm);
+
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.setTextSize(2);
+  display.setTextColor(SSD1306_WHITE);
+  display.print("BPM: ");
+  display.println(bpm);
+  display.display();
+}
+
+// Ultrassônico (ativo só no modo 2)
+// Somente quando distance <= SLEEP_THRESHOLD_CM, o buzzer será acionado
+void medirUltrassonico() {
+  // trigger
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+
+  long duration = pulseIn(echoPin, HIGH, 30000);  // timeout 30ms
+  float distance = (duration > 0) ? (duration * 0.034 / 2.0) : -1.0;
+
+  display.setTextSize(2);
+  display.setTextColor(SSD1306_WHITE);
+
+  if (duration > 0 && distance > 0) {
+    if (distance <= SLEEP_THRESHOLD_CM) {
+      // mostra alerta no display
+      display.setTextSize(2);
+      display.println("Alerta de sono!");
+      display.display();
+      display.clearDisplay();
+      digitalWrite(ledPin, HIGH);  // liga o LED
+      delay(500);
+      digitalWrite(ledPin, LOW);
+      delayMicroseconds(150);
+      // LIGA buzzer
+      ligarBuzzer();
+      delay(500);
+      desligarBuzzer();
+      delayMicroseconds(0);
+    } else {
+      // pessoa alerta
+      desligarBuzzer();
+      digitalWrite(ledPin, LOW);
+      Serial.println(distance);
+      display.setCursor(0, 22);
+      display.setTextSize(2);
+      display.println(distance);
+      display.print("cm");
+      display.display();
+      display.clearDisplay();
+    }
+  } else {
+    // leitura inválida (sem eco) -> mantemos buzzer desligado
+    desligarBuzzer();
+    Serial.println("Leitura invalida - objeto distante ou sem eco");
+    // opcional: mostrar msg curta
+    display.clearDisplay();
+    display.setCursor(0, 0);
+    display.setTextSize(1);
+    display.println("Nada detectado");
+    display.display();
+  }
+
+  delay(500);
+}
